@@ -114,3 +114,45 @@ drop_db() {
     printf 'Operation cancelled. Database "%s" was kept.\n' "$db_name"
     return 0
 }
+
+
+connect_db() {
+    local db_name active_db
+    local rc=0
+    local db_root="$1"
+
+    _check_db_root "$db_root" || return 1
+
+    list_dbs "$db_root" || return 0
+
+    printf '\n'
+    read -r -p 'Enter database name to connect: ' db_name || {
+        printf '\nCancelled.\n'
+        return 1
+    }
+
+    _validate_db_name "$db_name" || return 1
+
+    active_db="${db_root}/${db_name}"
+
+    if [[ ! -d "$active_db" ]]; then
+        printf 'Error: Database "%s" does not exist.\n' "$db_name" >&2
+        return 1
+    fi
+
+    if [[ -L "$active_db" ]]; then
+        printf 'Error: Refusing to connect to symlink "%s".\n' "$db_name" >&2
+        return 1
+    fi
+
+    if ! declare -F db_menu >/dev/null; then
+        printf 'Error: Menu handler "db_menu" is not loaded (check lib/db_menu.sh).\n' >&2
+        unset active_db
+        return 1
+    fi
+
+    db_menu "$active_db" || rc=$?
+
+    unset active_db
+    return "$rc"
+}

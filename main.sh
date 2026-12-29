@@ -14,16 +14,27 @@ if ! mkdir -p -- "$DB_ROOT"; then
     exit 1
 fi
 
-readonly DB_OPS_FILE="${SCRIPT_DIR}/lib/db_ops.sh"
-if [[ ! -f "$DB_OPS_FILE" ]]; then
-    printf 'Error: Missing module file: %s\n' "$DB_OPS_FILE" >&2
-    exit 1
-fi
+readonly -a MODULES=(
+    "${SCRIPT_DIR}/lib/formatters.sh"
+    "${SCRIPT_DIR}/lib/validators.sh"
+    "${SCRIPT_DIR}/lib/db_ops.sh"
+    "${SCRIPT_DIR}/lib/table_ops.sh"
+    "${SCRIPT_DIR}/lib/crud_ops.sh"
+    "${SCRIPT_DIR}/lib/db_menu.sh"
+)
 
-source "$DB_OPS_FILE" || {
-    printf 'Error: Failed to load module: %s\n' "$DB_OPS_FILE" >&2
-    exit 1
-}
+for module in "${MODULES[@]}"; do
+    if [[ ! -f "$module" ]]; then
+        printf 'Error: Missing module file: %s\n' "$module" >&2
+        exit 1
+    fi
+    # shellcheck disable=SC1090
+    source "$module" || {
+        printf 'Error: Failed to load module: %s\n' "$module" >&2
+        exit 1
+    }
+done
+unset module
 
 main_menu() {
     local choice
