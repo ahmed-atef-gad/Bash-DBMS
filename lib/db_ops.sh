@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 
-source "${SCRIPT_DIR}/lib/validators.sh"
+if ! declare -F _validate_db_name >/dev/null; then
+    source "${SCRIPT_DIR:?SCRIPT_DIR is not set}/lib/validators.sh" || return 1
+fi
 
 _check_db_root() {
     local db_root="$1"
