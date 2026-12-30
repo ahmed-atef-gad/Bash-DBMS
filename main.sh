@@ -15,12 +15,12 @@ if ! mkdir -p -- "$DB_ROOT"; then
 fi
 
 readonly -a MODULES=(
-    "${SCRIPT_DIR}/lib/formatters.sh"
-    "${SCRIPT_DIR}/lib/validators.sh"
-    "${SCRIPT_DIR}/lib/db_ops.sh"
-    "${SCRIPT_DIR}/lib/table_ops.sh"
-    "${SCRIPT_DIR}/lib/crud_ops.sh"
-    "${SCRIPT_DIR}/lib/db_menu.sh"
+    "${SCRIPT_DIR}/lib/validators.sh"  
+    "${SCRIPT_DIR}/lib/formatters.sh"   
+    "${SCRIPT_DIR}/lib/db_ops.sh"       
+    "${SCRIPT_DIR}/lib/table_ops.sh"    
+    "${SCRIPT_DIR}/lib/crud_ops.sh"    
+    "${SCRIPT_DIR}/lib/db_menu.sh"      
 )
 
 for module in "${MODULES[@]}"; do

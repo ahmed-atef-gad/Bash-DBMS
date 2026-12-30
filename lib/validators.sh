@@ -1,20 +1,6 @@
 #!/usr/bin/env bash
 
-_validate_db_name() {
-    local name="$1"
-
-    if [[ -z "$name" ]]; then
-        printf 'Error: Database name cannot be empty.\n' >&2
-        return 1
-    fi
-
-    if ! is_valid_name "$name"; then
-        printf 'Error: Invalid name "%s". Use only letters, digits, and underscore (_).\n' "$name" >&2
-        return 1
-    fi
-
-    return 0
-}
+: "${DELIM:=|}"   # Field delimiter in data files (team contract)
 
 is_valid_name() {
     local name="${1-}"
@@ -43,4 +29,13 @@ is_valid_string() {
     [[ "$val" != *"$delim"* ]] || return 1
     [[ "$val" != *$'\n'* && "$val" != *$'\r'* ]] || return 1
     return 0
+}
+
+
+value_is_valid() {
+    case "${1-}" in
+        int)    is_int "${2-}" ;;
+        string) is_valid_string "${2-}" ;;
+        *)      return 1 ;;
+    esac
 }

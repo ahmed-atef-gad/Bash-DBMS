@@ -4,14 +4,13 @@
 # Returns 0 on "Back to Main Menu", 1 if the database is missing.
 
 db_menu() {
-    local db=${1%/} choice
-    if [[ -z $db || ! -d $db ]]; then
-        echo "Error: no database connected." >&2
-        return 1
-    fi
+    local db="${1%/}" choice
+    check_db_dir "$db" "Connected database" || return 1
+
     while true; do
-        if [[ ! -d $db ]]; then 
-            { echo "Error: database no longer exists." >&2; return 1; }
+        if [[ ! -d "$db" ]]; then
+            printf 'Error: database no longer exists.\n' >&2
+            return 1
         fi
         printf '\n=== Database: %s ===\n' "${db##*/}"
         printf '%s\n' "1) Create Table" "2) List Tables" "3) Drop Table" \

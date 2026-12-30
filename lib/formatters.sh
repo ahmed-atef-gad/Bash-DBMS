@@ -4,15 +4,62 @@
 
 : "${DELIM:=|}"   # field delimiter in data files (team contract)
 
+# check_db_dir <dir_path> [label]
+check_db_dir() {
+    local dir="${1-}" label="${2:-database}"
+    if [[ -z "$dir" || ! -d "$dir" ]]; then
+        printf 'Error: %s directory does not exist.\n' "$label" >&2
+        return 1
+    fi
+    return 0
+}
+
 # table_exists <db_path> <table>
+# Verifies safe table name and that both data and .meta are regular non-symlink files.
 table_exists() {
-    [[ $2 =~ ^[A-Za-z0-9_]+$ && -f $1/$2 && -f $1/.$2.meta ]]
+    local db="${1%/}" table="${2-}"
+    is_valid_name "$table" &&
+        [[ -f "$db/$table" && ! -L "$db/$table" && -f "$db/.$table.meta" && ! -L "$db/.$table.meta" ]]
 }
 
 # .meta layout: TABLE:name / COLS:n / then one name:type:[PK] line per column
-meta_col_names() { awk -F: 'NR > 2 { print $1 }' "$1/.$2.meta"; }
-meta_col_types() { awk -F: 'NR > 2 { print $2 }' "$1/.$2.meta"; }
-pk_type()        { awk -F: 'NR == 3 { print $2; exit }' "$1/.$2.meta"; }
+meta_col_names() { awk -F: 'NR > 2 { print $1 }' "${1%/}/.$2.meta"; }
+meta_col_types() { awk -F: 'NR > 2 { print $2 }' "${1%/}/.$2.meta"; }
+pk_type()        { awk -F: 'NR == 3 { print $2; exit }' "${1%/}/.$2.meta"; }
+
+
+# load_schema <db_path> <table>   fills the caller's names[] and types[]
+load_schema() {
+    local db="${1%/}" table="${2-}" meta_file meta_count t
+
+    table_exists "$db" "$table" || {
+        printf 'Error: table "%s" does not exist.\n' "$table" >&2
+        return 1
+    }
+
+    meta_file="${db}/.${table}.meta"
+    meta_count="$(awk -F: 'NR == 2 && $1 == "COLS" { print $2; exit }' "$meta_file")"
+    if [[ ! "$meta_count" =~ ^[1-9][0-9]*$ ]]; then
+        printf 'Error: metadata of "%s" has an invalid column count.\n' "$table" >&2
+        return 1
+    fi
+
+    mapfile -t names < <(meta_col_names "$db" "$table")
+    mapfile -t types < <(meta_col_types "$db" "$table")
+    if (( ${#names[@]} != meta_count || ${#types[@]} != meta_count )); then
+        printf 'Error: metadata of "%s" is broken.\n' "$table" >&2
+        return 1
+    fi
+
+    for t in "${types[@]}"; do
+        is_valid_type "$t" || {
+            printf 'Error: metadata of "%s" has invalid type "%s".\n' "$table" "$t" >&2
+            return 1
+        }
+    done
+
+    return 0
+}
 
 # awk code shared by PK lookup and row rewrite. PK and TYPE come from the
 # environment (awk -v would mangle backslashes). int keys ignore leading
@@ -30,10 +77,11 @@ BEGIN { key = norm(ENVIRON["PK"]) }
 
 # pk_get_row <db_path> <table> <value>   prints the row; status 1 if none
 pk_get_row() {
-    [[ -n $3 ]] || return 1
-    PK=$3 TYPE=$(pk_type "$1" "$2") awk -F "$DELIM" "$PK_AWK"'
+    local db="${1%/}" table="${2-}" val="${3-}"
+    [[ -n "$val" ]] || return 1
+    PK=$val TYPE=$(pk_type "$db" "$table") awk -F "$DELIM" "$PK_AWK"'
         norm($1) == key { print; found = 1; exit }
-        END { exit !found }' "$1/$2"
+        END { exit !found }' "$db/$table"
 }
 
 # pk_exists <db_path> <table> <value>    status 0 if taken (Insert uses this)
