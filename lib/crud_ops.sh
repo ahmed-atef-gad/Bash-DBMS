@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Layer 3: Select / Delete / Update. Owner: Developer B
-# Depends on validators.sh (value_is_valid) and
-# formatters.sh (load_schema, pk_get_row, pk_exists, pk_type, PK_AWK, print_table, confirm).
+# Depends on validators.sh (value_is_valid),
+# formatters.sh (load_schema, pk_get_row, pk_exists, pk_type, PK_AWK, print_table, confirm),
+# and table_ops.sh (list_tables).
 #
 # The core functions take arguments and never prompt, so the CLI, GUI and
 # SQL mode can all reuse them. The CLI prompts are at the bottom.
@@ -13,6 +14,12 @@ valid_column() {
     [[ ${1-} =~ ^[1-9][0-9]*$ ]] && (( $1 <= ${#names[@]} ))
 }
 
+# _count_matches <db> <table> <filter_col> <filter_type> <filter_val>
+_count_matches() {
+    PK=$5 TYPE=$4 FCOL=$3 \
+        awk -F "$DELIM" "$PK_AWK"'norm($(ENVIRON["FCOL"] + 0)) == key { n++ } END { print n + 0 }' "${1%/}/$2"
+}
+
 # select_rows <db> <table> [columns like 1,3 | "" = all] [filter_col] [filter_val]
 select_rows() {
     local db=${1%/} table=$2 cols=${3-} filter_col=${4-} filter_val=${5-} header="" rows i
@@ -22,6 +29,7 @@ select_rows() {
     if [[ -z $cols ]]; then
         for (( i = 1; i <= ${#names[@]}; i++ )); do picked+=("$i"); done
     else
+        [[ $cols =~ ^[1-9][0-9]*(,[1-9][0-9]*)*$ ]] || { echo "Error: invalid column list '$cols'." >&2; return 1; }
         IFS=, read -r -a picked <<< "$cols"
     fi
     # construct header from picked columns
@@ -90,8 +98,7 @@ delete_row() {
     load_schema "$db" "$table" || return 1
     valid_column "$fcol" || { echo "Error: invalid filter column '$fcol'." >&2; return 1; }
     [[ -n $fval ]] || { echo "Error: no row with ${names[fcol-1]} = '$fval'." >&2; return 1; }
-    matches=$(PK=$fval TYPE=${types[fcol-1]} FCOL=$fcol \
-        awk -F "$DELIM" "$PK_AWK"'norm($(ENVIRON["FCOL"] + 0)) == key { n++ } END { print n + 0 }' "$db/$table")
+    matches=$(_count_matches "$db" "$table" "$fcol" "${types[fcol-1]}" "$fval")
     (( matches > 0 )) || { echo "Error: no row with ${names[fcol-1]} = '$fval'." >&2; return 1; }
     rewrite_table "$db" "$table" "$fcol" "$fval" 0
 }
@@ -107,8 +114,7 @@ update_value() {
         { echo "Error: '$value' is not a valid ${types[col-1]}." >&2; return 1; }
     [[ -n $fval ]] || { echo "Error: no row with ${names[fcol-1]} = '$fval'." >&2; return 1; }
 
-    matches=$(PK=$fval TYPE=${types[fcol-1]} FCOL=$fcol \
-        awk -F "$DELIM" "$PK_AWK"'norm($(ENVIRON["FCOL"] + 0)) == key { n++ } END { print n + 0 }' "$db/$table")
+    matches=$(_count_matches "$db" "$table" "$fcol" "${types[fcol-1]}" "$fval")
     (( matches > 0 )) || { echo "Error: no row with ${names[fcol-1]} = '$fval'." >&2; return 1; }
 
     if (( col == 1 )); then
@@ -129,6 +135,8 @@ update_value() {
 # ---------------- CLI prompts ----------------
 
 ask_table() {   # <db>   fills the caller's table, names[], types[]
+    list_tables "$1" || return 1
+    printf '\n'
     read -r -p "Table name: " table || return 1
     load_schema "$1" "$table"
 }
@@ -213,6 +221,7 @@ update_row() {
             if select_rows "$db" "$table" "" "$fcol" "$fval"; then
                 show_columns
                 read -r -p "Column number to update: " col || return 0
+                col=${col// /}
                 if valid_column "$col"; then
                     read -r -p "New ${names[col-1]} (${types[col-1]}): " value || return 0
                     update_value "$db" "$table" "$fcol" "$fval" "$col" "$value" && echo "Row(s) updated."

@@ -6,7 +6,7 @@
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)" || exit 1
 DB_ROOT="$SCRIPT_DIR/databases"
 
-command -v zenity >/dev/null || { echo 'Error: zenity is not installed (sudo apt install zenity).' >&2; exit 1; }
+command -v zenity >/dev/null || { echo 'Error: zenity is not installed (sudo apt install zenity  or  sudo dnf install zenity).' >&2; exit 1; }
 [[ -n ${DISPLAY-}${WAYLAND_DISPLAY-} ]] || { echo 'Error: no graphical display. Use main.sh instead.' >&2; exit 1; }
 mkdir -p -- "$DB_ROOT" || exit 1
 for module in validators formatters db_ops table_ops crud_ops; do
@@ -86,7 +86,7 @@ gui_create_table() {
     local -A seen=()
     table=$(ask 'Enter new table name:') || return
     is_valid_name "$table" || { fail 'Use only letters, digits and _ in the name.'; return; }
-    [[ ! -e $db/$table && ! -e $db/.$table.meta ]] || { fail "Table '$table' already exists."; return; }
+    [[ ! -e $db/$table && ! -L $db/$table && ! -e $db/.$table.meta && ! -L $db/.$table.meta ]] || { fail "Table '$table' already exists."; return; }
     count=$(ask 'Number of columns (1-99):') || return
     [[ $count =~ ^[1-9][0-9]?$ ]] || { fail 'Enter a number from 1 to 99.'; return; }
 
@@ -201,7 +201,7 @@ gui_delete() {
             fail "$preview"
             continue
         }
-        show <<< "$preview"
+        show <<< "$preview" || continue
         yes_no "Delete these matching row(s)?" || continue
         if msg=$(delete_row "$db" "$table" "$fcol" "$fval" 2>&1); then
             next=$(pick "Row(s) deleted from '$table'." 'Delete more rows' 'Back to Table Menu') || return
@@ -231,7 +231,7 @@ gui_update() {
             fail "$preview"
             continue
         }
-        show <<< "$preview"
+        show <<< "$preview" || continue
         column=$(pick 'Update which column?' "${names[@]}" 'Back to Table Menu') || continue
         [[ $column != 'Back to Table Menu' ]] || return
         for i in "${!names[@]}"; do
@@ -251,7 +251,11 @@ gui_update() {
 # ---------------- menus ----------------
 table_menu() {   # <db path>
     local db=$1 choice
-    while [[ -d $db ]]; do
+    while true; do
+        if [[ ! -d $db || -L $db ]]; then
+            fail "Database '${db##*/}' no longer exists."
+            return 1
+        fi
         choice=$(pick "Database: ${db##*/}" \
             'Create Table' 'List Tables' 'Drop Table' 'Insert into Table' \
             'Select From Table' 'Delete From Table' 'Update Row' \
