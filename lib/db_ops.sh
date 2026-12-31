@@ -25,7 +25,7 @@ list_dbs() {
     check_db_dir "$db_root" "Databases root" || return 1
 
     for entry in "$db_root"/*; do
-        [[ -d "$entry" ]] || continue
+        [[ -d "$entry" && ! -L "$entry" ]] || continue
         dbs+=("$(basename -- "$entry")")
     done
 
