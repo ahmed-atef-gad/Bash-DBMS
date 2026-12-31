@@ -1,36 +1,21 @@
 #!/usr/bin/env bash
-# Select / Delete / Update. Owner: Developer B
-# Needs formatters.sh, plus is_int and is_valid_string from validators.sh.
+# Layer 3: Select / Delete / Update. Owner: Developer B
+# Depends on validators.sh (value_is_valid) and
+# formatters.sh (load_schema, pk_get_row, pk_exists, pk_type, PK_AWK, print_table, confirm).
 #
 # The core functions take arguments and never prompt, so the CLI, GUI and
 # SQL mode can all reuse them. The CLI prompts are at the bottom.
 
 # ---------------- core ----------------
 
-# load_schema <db> <table>   fills the caller's names[] and types[]
-load_schema() {
-    table_exists "$1" "$2" || { echo "Error: table '$2' does not exist." >&2; return 1; }
-    mapfile -t names < <(meta_col_names "$1" "$2")
-    mapfile -t types < <(meta_col_types "$1" "$2")
-    (( ${#names[@]} )) || { echo "Error: metadata of '$2' is broken." >&2; return 1; }
-}
-
 # valid_column <number>   checks against the loaded names[]
 valid_column() {
-    [[ $1 =~ ^[1-9][0-9]*$ ]] && (( $1 <= ${#names[@]} ))
-}
-
-value_is_valid() {   # <type> <value>   uses Developer A's validators
-    case $1 in
-        int)    is_int "$2" ;;
-        string) is_valid_string "$2" ;;
-        *)      return 1 ;;
-    esac
+    [[ ${1-} =~ ^[1-9][0-9]*$ ]] && (( $1 <= ${#names[@]} ))
 }
 
 # select_rows <db> <table> [columns like 1,3 | "" = all] [pk]
 select_rows() {
-    local db=$1 table=$2 cols=${3-} pk=${4-} header="" rows i
+    local db=${1%/} table=$2 cols=${3-} pk=${4-} header="" rows i
     local -a names types picked
     load_schema "$db" "$table" || return 1
 
@@ -39,7 +24,7 @@ select_rows() {
     else
         IFS=, read -r -a picked <<< "$cols"
     fi
-    #construct header from picked columns
+    # construct header from picked columns
     for i in "${picked[@]}"; do
         valid_column "$i" || { echo "Error: invalid column '$i'." >&2; return 1; }
         header+=${header:+$DELIM}${names[i-1]}
@@ -66,9 +51,10 @@ select_rows() {
 # rewrite_table <db> <table> <pk> <column> [value]     column 0 removes the row
 # Writes a temp file first, so the data file is never truncated in place.
 rewrite_table() {
-    local file=$1/$2 tmp
-    tmp=$(mktemp "$1/.$2.XXXXXX") || return 1
-    if PK=$3 TYPE=$(pk_type "$1" "$2") COL=$4 VAL=${5-} \
+    local db=${1%/} table=$2 file tmp
+    file=$db/$table
+    tmp=$(mktemp -- "$db/.$table.XXXXXX") || return 1
+    if PK=$3 TYPE=$(pk_type "$db" "$table") COL=$4 VAL=${5-} \
         awk -F "$DELIM" -v OFS="$DELIM" "$PK_AWK"'
             norm($1) == key { c = ENVIRON["COL"] + 0; if (c == 0) next; $c = ENVIRON["VAL"] }
             { print }
@@ -79,7 +65,7 @@ rewrite_table() {
         return 0
     fi
     rm -f -- "$tmp"
-    echo "Error: could not write table '$2'." >&2
+    echo "Error: could not write table '$table'." >&2
     return 1
 }
 
@@ -93,7 +79,7 @@ delete_row() {
 
 # update_value <db> <table> <pk> <column number> <new value>
 update_value() {
-    local db=$1 table=$2 pk=$3 col=$4 value=${5-} row other
+    local db=${1%/} table=$2 pk=$3 col=$4 value=${5-} row other
     local -a names types
     load_schema "$db" "$table" || return 1
     row=$(pk_get_row "$db" "$table" "$pk") ||
@@ -123,7 +109,7 @@ show_columns() {
 }
 
 select_from_table() {
-    local db=$1 table choice cols pk
+    local db=${1%/} table choice cols pk
     local -a names types
     ask_table "$db" || return 1
     echo "1) All rows   2) Selected columns   3) Row by ${names[0]}"
@@ -142,7 +128,7 @@ select_from_table() {
 }
 
 delete_from_table() {
-    local db=$1 table pk
+    local db=${1%/} table pk
     local -a names types
     ask_table "$db" || return 1
     read -r -p "${names[0]} of the row to delete: " pk || return 1
@@ -152,7 +138,7 @@ delete_from_table() {
 }
 
 update_row() {
-    local db=$1 table pk col value
+    local db=${1%/} table pk col value
     local -a names types
     ask_table "$db" || return 1
     read -r -p "${names[0]} of the row to update: " pk || return 1

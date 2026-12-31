@@ -1,20 +1,24 @@
 #!/usr/bin/env bash
 
-_check_db_dir() {
-    local db="${1-}"
-    if [[ -z "$db" || ! -d "$db" ]]; then
-        printf 'Error: Invalid or missing database directory.\n' >&2
-        return 1
+
+_print_type_error() {
+    local type="$1" val="$2"
+    local delim="${DELIM:-|}"
+
+    if [[ "$type" == "string" ]]; then
+        printf 'Error: Invalid string (cannot be empty, whitespace-only, contain "%s", or line breaks).\n' "$delim" >&2
+    else
+        printf 'Error: "%s" is not a valid %s.\n' "$val" "$type" >&2
     fi
-    return 0
 }
+
 
 list_tables() {
     local db="${1%/}"
     local entry name
     local -a tables=()
 
-    _check_db_dir "$db" || return 1
+    check_db_dir "$db" || return 1
 
     for entry in "$db"/*; do
         [[ -f "$entry" && ! -L "$entry" ]] || continue
@@ -45,7 +49,7 @@ create_table() {
     local -a col_names=() col_types=()
     local i
 
-    _check_db_dir "$db" || return 1
+    check_db_dir "$db" || return 1
 
     read -r -p 'Enter new table name: ' table || {
         printf '\nCancelled.\n'
@@ -69,7 +73,6 @@ create_table() {
         printf '\nCancelled.\n'
         return 1
     }
-
 
     if [[ ! "$num_cols" =~ ^[1-9][0-9]*$ ]]; then
         printf 'Error: Number of columns must be a positive integer (>= 1).\n' >&2
@@ -171,9 +174,9 @@ create_table() {
 
 drop_table() {
     local db="${1%/}"
-    local table data_file meta_file
+    local table
 
-    _check_db_dir "$db" || return 1
+    check_db_dir "$db" || return 1
 
     list_tables "$db" || return 0
 
@@ -193,24 +196,127 @@ drop_table() {
         return 1
     fi
 
-    data_file="${db}/${table}"
-    meta_file="${db}/.${table}.meta"
-
-    if [[ -L "$data_file" || -L "$meta_file" ]]; then
-        printf 'Error: Refusing to drop symlink for table "%s".\n' "$table" >&2
-        return 1
-    fi
-
     confirm "Permanently delete table '${table}' and all its data?" || {
         printf 'Operation cancelled. Table "%s" was kept.\n' "$table"
         return 0
     }
 
-    if rm -- "$data_file" "$meta_file"; then
+    if rm -- "${db}/${table}" "${db}/.${table}.meta"; then
         printf 'Success: Table "%s" dropped.\n' "$table"
         return 0
     fi
 
     printf 'Error: Failed to completely drop table "%s".\n' "$table" >&2
     return 1
+}
+
+
+insert_row() {
+    if (( $# < 2 )); then
+        printf 'Error: Usage: insert_row <db_path> <table> <values...>\n' >&2
+        return 1
+    fi
+
+    local db="${1%/}" table="$2"
+    shift 2
+    local -a values=("$@") names=() types=()
+    local delim="${DELIM:-|}"
+    local row="" i
+
+    check_db_dir "$db" || return 1
+    load_schema "$db" "$table" || return 1
+
+    if (( ${#values[@]} != ${#names[@]} )); then
+        printf 'Error: Expected %d value(s) for table "%s", got %d.\n' \
+            "${#names[@]}" "$table" "${#values[@]}" >&2
+        return 1
+    fi
+
+    for (( i = 0; i < ${#names[@]}; i++ )); do
+        if ! value_is_valid "${types[i]}" "${values[i]}"; then
+            _print_type_error "${types[i]}" "${values[i]}"
+            return 1
+        fi
+    done
+
+    if pk_exists "$db" "$table" "${values[0]}"; then
+        printf 'Error: Primary key %s "%s" already exists in table "%s".\n' \
+            "${names[0]}" "${values[0]}" "$table" >&2
+        return 1
+    fi
+
+    for (( i = 0; i < ${#names[@]}; i++ )); do
+        if (( i == 0 )); then
+            row="${values[i]}"
+        else
+            row="${row}${delim}${values[i]}"
+        fi
+    done
+
+    if printf '%s\n' "$row" >> "${db}/${table}"; then
+        return 0
+    fi
+
+    printf 'Error: Failed to write row to table "%s".\n' "$table" >&2
+    return 1
+}
+
+
+insert_into_table() {
+    local db="${1%/}"
+    local table prompt val i
+    local -a names=() types=() values=()
+
+    check_db_dir "$db" || return 1
+
+    list_tables "$db" || return 0
+
+    printf '\n'
+    read -r -p 'Enter table name to insert into: ' table || {
+        printf '\nCancelled.\n'
+        return 1
+    }
+
+    if ! is_valid_name "$table"; then
+        printf 'Error: Invalid table name "%s".\n' "$table" >&2
+        return 1
+    fi
+
+    load_schema "$db" "$table" || return 1
+
+    printf '\nInserting into "%s" (%d column(s)). Press Ctrl+D to cancel.\n' \
+        "$table" "${#names[@]}"
+
+    for (( i = 0; i < ${#names[@]}; i++ )); do
+        if (( i == 0 )); then
+            prompt="${names[i]} (${types[i]}) [PK]: "
+        else
+            prompt="${names[i]} (${types[i]}): "
+        fi
+
+        while true; do
+            read -r -p "$prompt" val || {
+                printf '\nCancelled. No row was written.\n'
+                return 1
+            }
+
+            if ! value_is_valid "${types[i]}" "$val"; then
+                _print_type_error "${types[i]}" "$val"
+                continue
+            fi
+
+            if (( i == 0 )) && pk_exists "$db" "$table" "$val"; then
+                printf 'Error: Primary key %s "%s" already exists. Enter a unique value.\n' \
+                    "${names[0]}" "$val" >&2
+                continue
+            fi
+
+            values+=("$val")
+            break
+        done
+    done
+
+    insert_row "$db" "$table" "${values[@]}" || return 1
+    printf 'Success: Row inserted into "%s".\n' "$table"
+    return 0
 }
