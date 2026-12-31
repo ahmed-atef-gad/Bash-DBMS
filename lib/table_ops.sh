@@ -284,39 +284,43 @@ insert_into_table() {
 
     load_schema "$db" "$table" || return 1
 
-    printf '\nInserting into "%s" (%d column(s)). Press Ctrl+D to cancel.\n' \
-        "$table" "${#names[@]}"
+    while true; do
+        values=()
+        printf '\nInserting into "%s" (%d column(s)). Press Ctrl+D to cancel.\n' \
+            "$table" "${#names[@]}"
 
-    for (( i = 0; i < ${#names[@]}; i++ )); do
-        if (( i == 0 )); then
-            prompt="${names[i]} (${types[i]}) [PK]: "
-        else
-            prompt="${names[i]} (${types[i]}): "
-        fi
-
-        while true; do
-            read -r -p "$prompt" val || {
-                printf '\nCancelled. No row was written.\n'
-                return 1
-            }
-
-            if ! value_is_valid "${types[i]}" "$val"; then
-                _print_type_error "${types[i]}" "$val"
-                continue
+        for (( i = 0; i < ${#names[@]}; i++ )); do
+            if (( i == 0 )); then
+                prompt="${names[i]} (${types[i]}) [PK]: "
+            else
+                prompt="${names[i]} (${types[i]}): "
             fi
 
-            if (( i == 0 )) && pk_exists "$db" "$table" "$val"; then
-                printf 'Error: Primary key %s "%s" already exists. Enter a unique value.\n' \
-                    "${names[0]}" "$val" >&2
-                continue
-            fi
+            while true; do
+                read -r -p "$prompt" val || {
+                    printf '\nCancelled. No row was written.\n'
+                    return 0
+                }
 
-            values+=("$val")
-            break
+                if ! value_is_valid "${types[i]}" "$val"; then
+                    _print_type_error "${types[i]}" "$val"
+                    continue
+                fi
+
+                if (( i == 0 )) && pk_exists "$db" "$table" "$val"; then
+                    printf 'Error: Primary key %s "%s" already exists. Enter a unique value.\n' \
+                        "${names[0]}" "$val" >&2
+                    continue
+                fi
+
+                values+=("$val")
+                break
+            done
         done
-    done
 
-    insert_row "$db" "$table" "${values[@]}" || return 1
-    printf 'Success: Row inserted into "%s".\n' "$table"
-    return 0
+        if insert_row "$db" "$table" "${values[@]}"; then
+            printf 'Success: Row inserted into "%s".\n' "$table"
+        fi
+        _next_step "Insert another row" || return 0
+    done
 }

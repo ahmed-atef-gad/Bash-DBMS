@@ -13,9 +13,9 @@ valid_column() {
     [[ ${1-} =~ ^[1-9][0-9]*$ ]] && (( $1 <= ${#names[@]} ))
 }
 
-# select_rows <db> <table> [columns like 1,3 | "" = all] [pk]
+# select_rows <db> <table> [columns like 1,3 | "" = all] [filter_col] [filter_val]
 select_rows() {
-    local db=${1%/} table=$2 cols=${3-} pk=${4-} header="" rows i
+    local db=${1%/} table=$2 cols=${3-} filter_col=${4-} filter_val=${5-} header="" rows i
     local -a names types picked
     load_schema "$db" "$table" || return 1
 
@@ -30,9 +30,22 @@ select_rows() {
         header+=${header:+$DELIM}${names[i-1]}
     done
 
-    if (( $# >= 4 )); then
-        rows=$(pk_get_row "$db" "$table" "$pk") ||
-            { echo "No row with ${names[0]} = '$pk'." >&2; return 1; }
+    if [[ -n $filter_col ]]; then
+        if (( $# < 5 )); then
+            echo "Error: missing filter value for column '$filter_col'." >&2
+            return 1
+        fi
+        valid_column "$filter_col" || { echo "Error: invalid filter column '$filter_col'." >&2; return 1; }
+        if [[ -z $filter_val ]]; then
+            echo "No row with ${names[filter_col-1]} = '$filter_val'." >&2
+            return 1
+        fi
+        rows=$(PK=$filter_val TYPE=${types[filter_col-1]} FCOL=$filter_col \
+            awk -F "$DELIM" "$PK_AWK"'norm($(ENVIRON["FCOL"] + 0)) == key { print }' "$db/$table")
+        if [[ -z $rows ]]; then
+            echo "No row with ${names[filter_col-1]} = '$filter_val'." >&2
+            return 1
+        fi
     else
         rows=$(< "$db/$table")
     fi
@@ -109,43 +122,74 @@ show_columns() {
 }
 
 select_from_table() {
-    local db=${1%/} table choice cols pk
+    local db=${1%/} table choice cols="" fcol fval
     local -a names types
     ask_table "$db" || return 1
-    echo "1) All rows   2) Selected columns   3) Row by ${names[0]}"
-    read -r -p "Choice: " choice || return 1
-    case $choice in
-        1)  select_rows "$db" "$table" ;;
-        2)  show_columns
-            read -r -p "Column numbers (e.g. 1,3): " cols || return 1
-            cols=${cols// /}
-            [[ -n $cols ]] || { echo "Error: no columns chosen." >&2; return 1; }
-            select_rows "$db" "$table" "$cols" ;;
-        3)  read -r -p "${names[0]}: " pk || return 1
-            select_rows "$db" "$table" "" "$pk" ;;
-        *)  echo "Invalid choice." >&2; return 1 ;;
-    esac
+
+    while true; do
+        printf '\n=== Select from: %s ===\n' "$table"
+        echo "1) All rows   2) Select columns / filter   3) Back to Table Menu"
+        read -r -p "Choice: " choice || return 0
+        case $choice in
+            1)  select_rows "$db" "$table" ;;
+            2)  show_columns
+                read -r -p "Column numbers (e.g. 1,3; blank = all): " cols || return 0
+                cols=${cols// /}
+                read -r -p "Filter by column number (blank = no filter): " fcol || return 0
+                fcol=${fcol// /}
+                if [[ -n $fcol ]]; then
+                    if valid_column "$fcol"; then
+                        read -r -p "${names[fcol-1]} (${types[fcol-1]}): " fval || return 0
+                        select_rows "$db" "$table" "$cols" "$fcol" "$fval"
+                    else
+                        echo "Error: invalid column '$fcol'." >&2
+                    fi
+                else
+                    select_rows "$db" "$table" "$cols"
+                fi ;;
+            3)  return 0 ;;
+            *)  echo "Invalid choice. Enter 1-3." >&2 ;;
+        esac
+    done
 }
 
 delete_from_table() {
     local db=${1%/} table pk
     local -a names types
     ask_table "$db" || return 1
-    read -r -p "${names[0]} of the row to delete: " pk || return 1
-    select_rows "$db" "$table" "" "$pk" || return 1
-    confirm "Delete this row?" || { echo "Cancelled."; return 0; }
-    delete_row "$db" "$table" "$pk" && echo "Row deleted."
+
+    while true; do
+        printf '\n=== Delete from: %s ===\n' "$table"
+        read -r -p "${names[0]} of the row to delete: " pk || return 0
+        if select_rows "$db" "$table" "" 1 "$pk"; then
+            if confirm "Delete this row?"; then
+                delete_row "$db" "$table" "$pk" && echo "Row deleted."
+            else
+                echo "Cancelled."
+            fi
+        fi
+        _next_step "Delete another row" || return 0
+    done
 }
 
 update_row() {
     local db=${1%/} table pk col value
     local -a names types
     ask_table "$db" || return 1
-    read -r -p "${names[0]} of the row to update: " pk || return 1
-    select_rows "$db" "$table" "" "$pk" || return 1
-    show_columns
-    read -r -p "Column number to update: " col || return 1
-    valid_column "$col" || { echo "Error: invalid column." >&2; return 1; }
-    read -r -p "New ${names[col-1]} (${types[col-1]}): " value || return 1
-    update_value "$db" "$table" "$pk" "$col" "$value" && echo "Row updated."
+
+    while true; do
+        printf '\n=== Update table: %s ===\n' "$table"
+        read -r -p "${names[0]} of the row to update: " pk || return 0
+        if select_rows "$db" "$table" "" 1 "$pk"; then
+            show_columns
+            read -r -p "Column number to update: " col || return 0
+            if valid_column "$col"; then
+                read -r -p "New ${names[col-1]} (${types[col-1]}): " value || return 0
+                update_value "$db" "$table" "$pk" "$col" "$value" && echo "Row updated."
+            else
+                echo "Error: invalid column." >&2
+            fi
+        fi
+        _next_step "Update another row" || return 0
+    done
 }
