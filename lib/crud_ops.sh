@@ -61,15 +61,16 @@ select_rows() {
     ' <<< "$rows" | print_table "$header"
 }
 
-# rewrite_table <db> <table> <pk> <column> [value]     column 0 removes the row
-# Writes a temp file first, so the data file is never truncated in place.
+# rewrite_table <db> <table> <filter_col> <filter_val> <target_col> [value]
+# target_col 0 removes matching rows; writes a temp file so data is never truncated in place.
 rewrite_table() {
-    local db=${1%/} table=$2 file tmp
+    local db=${1%/} table=$2 fcol=$3 fval=$4 col=$5 val=${6-} file tmp ftype
     file=$db/$table
+    ftype=$(awk -F: -v c="$fcol" 'NR == c + 2 { print $2; exit }' "$db/.$table.meta")
     tmp=$(mktemp -- "$db/.$table.XXXXXX") || return 1
-    if PK=$3 TYPE=$(pk_type "$db" "$table") COL=$4 VAL=${5-} \
+    if PK=$fval TYPE=$ftype FCOL=$fcol COL=$col VAL=$val \
         awk -F "$DELIM" -v OFS="$DELIM" "$PK_AWK"'
-            norm($1) == key { c = ENVIRON["COL"] + 0; if (c == 0) next; $c = ENVIRON["VAL"] }
+            norm($(ENVIRON["FCOL"] + 0)) == key { c = ENVIRON["COL"] + 0; if (c == 0) next; $c = ENVIRON["VAL"] }
             { print }
         ' "$file" > "$tmp" &&
         chmod --reference="$file" "$tmp" &&
@@ -82,29 +83,47 @@ rewrite_table() {
     return 1
 }
 
-# delete_row <db> <table> <pk>
+# delete_row <db> <table> <filter_col> <filter_val>
 delete_row() {
-    local -a names types
-    load_schema "$1" "$2" || return 1
-    pk_exists "$1" "$2" "$3" || { echo "Error: no row with ${names[0]} = '$3'." >&2; return 1; }
-    rewrite_table "$1" "$2" "$3" 0
-}
-
-# update_value <db> <table> <pk> <column number> <new value>
-update_value() {
-    local db=${1%/} table=$2 pk=$3 col=$4 value=${5-} row other
+    local db=${1%/} table=$2 fcol=$3 fval=${4-} matches
     local -a names types
     load_schema "$db" "$table" || return 1
-    row=$(pk_get_row "$db" "$table" "$pk") ||
-        { echo "Error: no row with ${names[0]} = '$pk'." >&2; return 1; }
+    valid_column "$fcol" || { echo "Error: invalid filter column '$fcol'." >&2; return 1; }
+    [[ -n $fval ]] || { echo "Error: no row with ${names[fcol-1]} = '$fval'." >&2; return 1; }
+    matches=$(PK=$fval TYPE=${types[fcol-1]} FCOL=$fcol \
+        awk -F "$DELIM" "$PK_AWK"'norm($(ENVIRON["FCOL"] + 0)) == key { n++ } END { print n + 0 }' "$db/$table")
+    (( matches > 0 )) || { echo "Error: no row with ${names[fcol-1]} = '$fval'." >&2; return 1; }
+    rewrite_table "$db" "$table" "$fcol" "$fval" 0
+}
+
+# update_value <db> <table> <filter_col> <filter_val> <column number> <new value>
+update_value() {
+    local db=${1%/} table=$2 fcol=$3 fval=$4 col=$5 value=${6-} matches row other
+    local -a names types
+    load_schema "$db" "$table" || return 1
+    valid_column "$fcol" || { echo "Error: invalid filter column '$fcol'." >&2; return 1; }
     valid_column "$col" || { echo "Error: invalid column." >&2; return 1; }
     value_is_valid "${types[col-1]}" "$value" ||
         { echo "Error: '$value' is not a valid ${types[col-1]}." >&2; return 1; }
-    if (( col == 1 )) && other=$(pk_get_row "$db" "$table" "$value") && [[ $other != "$row" ]]; then
-        echo "Error: ${names[0]} '$value' already exists." >&2
-        return 1
+    [[ -n $fval ]] || { echo "Error: no row with ${names[fcol-1]} = '$fval'." >&2; return 1; }
+
+    matches=$(PK=$fval TYPE=${types[fcol-1]} FCOL=$fcol \
+        awk -F "$DELIM" "$PK_AWK"'norm($(ENVIRON["FCOL"] + 0)) == key { n++ } END { print n + 0 }' "$db/$table")
+    (( matches > 0 )) || { echo "Error: no row with ${names[fcol-1]} = '$fval'." >&2; return 1; }
+
+    if (( col == 1 )); then
+        if (( matches > 1 )); then
+            echo "Error: cannot set ${names[0]} to '$value' for $matches rows (primary key must be unique)." >&2
+            return 1
+        fi
+        row=$(PK=$fval TYPE=${types[fcol-1]} FCOL=$fcol \
+            awk -F "$DELIM" "$PK_AWK"'norm($(ENVIRON["FCOL"] + 0)) == key { print; exit }' "$db/$table")
+        if other=$(pk_get_row "$db" "$table" "$value") && [[ $other != "$row" ]]; then
+            echo "Error: ${names[0]} '$value' already exists." >&2
+            return 1
+        fi
     fi
-    rewrite_table "$db" "$table" "$pk" "$col" "$value"
+    rewrite_table "$db" "$table" "$fcol" "$fval" "$col" "$value"
 }
 
 # ---------------- CLI prompts ----------------
@@ -154,42 +173,56 @@ select_from_table() {
 }
 
 delete_from_table() {
-    local db=${1%/} table pk
+    local db=${1%/} table fcol fval
     local -a names types
     ask_table "$db" || return 1
 
     while true; do
         printf '\n=== Delete from: %s ===\n' "$table"
-        read -r -p "${names[0]} of the row to delete: " pk || return 0
-        if select_rows "$db" "$table" "" 1 "$pk"; then
-            if confirm "Delete this row?"; then
-                delete_row "$db" "$table" "$pk" && echo "Row deleted."
-            else
-                echo "Cancelled."
+        show_columns
+        read -r -p "Filter by column number: " fcol || return 0
+        fcol=${fcol// /}
+        if valid_column "$fcol"; then
+            read -r -p "${names[fcol-1]} (${types[fcol-1]}): " fval || return 0
+            if select_rows "$db" "$table" "" "$fcol" "$fval"; then
+                if confirm "Delete matching row(s)?"; then
+                    delete_row "$db" "$table" "$fcol" "$fval" && echo "Row(s) deleted."
+                else
+                    echo "Cancelled."
+                fi
             fi
+        else
+            echo "Error: invalid column '$fcol'." >&2
         fi
-        _next_step "Delete another row" || return 0
+        _next_step "Delete more rows" || return 0
     done
 }
 
 update_row() {
-    local db=${1%/} table pk col value
+    local db=${1%/} table fcol fval col value
     local -a names types
     ask_table "$db" || return 1
 
     while true; do
         printf '\n=== Update table: %s ===\n' "$table"
-        read -r -p "${names[0]} of the row to update: " pk || return 0
-        if select_rows "$db" "$table" "" 1 "$pk"; then
-            show_columns
-            read -r -p "Column number to update: " col || return 0
-            if valid_column "$col"; then
-                read -r -p "New ${names[col-1]} (${types[col-1]}): " value || return 0
-                update_value "$db" "$table" "$pk" "$col" "$value" && echo "Row updated."
-            else
-                echo "Error: invalid column." >&2
+        show_columns
+        read -r -p "Filter by column number: " fcol || return 0
+        fcol=${fcol// /}
+        if valid_column "$fcol"; then
+            read -r -p "${names[fcol-1]} (${types[fcol-1]}): " fval || return 0
+            if select_rows "$db" "$table" "" "$fcol" "$fval"; then
+                show_columns
+                read -r -p "Column number to update: " col || return 0
+                if valid_column "$col"; then
+                    read -r -p "New ${names[col-1]} (${types[col-1]}): " value || return 0
+                    update_value "$db" "$table" "$fcol" "$fval" "$col" "$value" && echo "Row(s) updated."
+                else
+                    echo "Error: invalid column." >&2
+                fi
             fi
+        else
+            echo "Error: invalid column '$fcol'." >&2
         fi
-        _next_step "Update another row" || return 0
+        _next_step "Update more rows" || return 0
     done
 }

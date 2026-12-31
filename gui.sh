@@ -184,23 +184,28 @@ gui_select() {
 }
 
 gui_delete() {
-    local db=$1 table pk row msg next i
-    local -a names types values
+    local db=$1 table fcol_name fcol fval preview msg next i
+    local -a names types
     table=$(choose 'Delete from which table?' list_tables "$db") || return
     schema "$db" "$table" || return
     while true; do
-        pk=$(ask "${names[0]} of the row to delete:") || return
-        row=$(pk_get_row "$db" "$table" "$pk") || {
-            fail "No row with ${names[0]} = '$pk'."
+        fcol=''
+        fcol_name=$(pick "Delete from '$table': filter by which column?" "${names[@]}" 'Back to Table Menu') || return
+        [[ $fcol_name != 'Back to Table Menu' ]] || return
+        for i in "${!names[@]}"; do
+            [[ ${names[i]} == "$fcol_name" ]] && fcol=$(( i + 1 ))
+        done
+        [[ -n $fcol ]] || continue
+        fval=$(ask "$fcol_name (${types[fcol-1]}):") || continue
+        preview=$(select_rows "$db" "$table" "" "$fcol" "$fval" 2>&1) || {
+            fail "$preview"
             continue
         }
-        IFS=$DELIM read -r -a values <<< "$row"
-        msg='Delete this row?'$'\n'
-        for i in "${!names[@]}"; do msg+=$'\n'"${names[i]}: ${values[i]-}"; done
-        yes_no "$msg" || continue
-        if msg=$(delete_row "$db" "$table" "$pk" 2>&1); then
-            next=$(pick "Row deleted from '$table'." 'Delete another row' 'Back to Table Menu') || return
-            [[ $next == 'Delete another row' ]] || return
+        show <<< "$preview"
+        yes_no "Delete these matching row(s)?" || continue
+        if msg=$(delete_row "$db" "$table" "$fcol" "$fval" 2>&1); then
+            next=$(pick "Row(s) deleted from '$table'." 'Delete more rows' 'Back to Table Menu') || return
+            [[ $next == 'Delete more rows' ]] || return
         else
             fail "$msg"
         fi
@@ -208,27 +213,35 @@ gui_delete() {
 }
 
 gui_update() {
-    local db=$1 table pk column col value msg next i
+    local db=$1 table fcol_name fcol fval preview column col value msg next i
     local -a names types
     table=$(choose 'Update which table?' list_tables "$db") || return
     schema "$db" "$table" || return
     while true; do
+        fcol=''
         col=''
-        pk=$(ask "${names[0]} of the row to update:") || return
-        pk_exists "$db" "$table" "$pk" || {
-            fail "No row with ${names[0]} = '$pk'."
+        fcol_name=$(pick "Update '$table': filter by which column?" "${names[@]}" 'Back to Table Menu') || return
+        [[ $fcol_name != 'Back to Table Menu' ]] || return
+        for i in "${!names[@]}"; do
+            [[ ${names[i]} == "$fcol_name" ]] && fcol=$(( i + 1 ))
+        done
+        [[ -n $fcol ]] || continue
+        fval=$(ask "$fcol_name (${types[fcol-1]}):") || continue
+        preview=$(select_rows "$db" "$table" "" "$fcol" "$fval" 2>&1) || {
+            fail "$preview"
             continue
         }
-        column=$(pick 'Update which column?' "${names[@]}" 'Back to Table Menu') || return
+        show <<< "$preview"
+        column=$(pick 'Update which column?' "${names[@]}" 'Back to Table Menu') || continue
         [[ $column != 'Back to Table Menu' ]] || return
         for i in "${!names[@]}"; do
             [[ ${names[i]} == "$column" ]] && col=$(( i + 1 ))
         done
         [[ -n $col ]] || continue
         value=$(ask "New $column (${types[col-1]}):") || continue
-        if msg=$(update_value "$db" "$table" "$pk" "$col" "$value" 2>&1); then
-            next=$(pick "Row updated in '$table'." 'Update another row' 'Back to Table Menu') || return
-            [[ $next == 'Update another row' ]] || return
+        if msg=$(update_value "$db" "$table" "$fcol" "$fval" "$col" "$value" 2>&1); then
+            next=$(pick "Row(s) updated in '$table'." 'Update more rows' 'Back to Table Menu') || return
+            [[ $next == 'Update more rows' ]] || return
         else
             fail "$msg"
         fi
