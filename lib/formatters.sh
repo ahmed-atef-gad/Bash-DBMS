@@ -121,3 +121,17 @@ confirm() {
     local answer
     read -r -p "$1 [y/N]: " answer && [[ $answer == [yY] ]]
 }
+
+# _next_step <repeat_label>   status 0 to repeat, 1 to return to table menu
+_next_step() {
+    local again_label=$1 next
+    printf '1) %s   2) Back to Table Menu\n' "$again_label"
+    while true; do
+        read -r -p "Choice: " next || return 1
+        case $next in
+            1) return 0 ;;
+            2) return 1 ;;
+            *) echo "Invalid choice. Enter 1 or 2." >&2 ;;
+        esac
+    done
+}
